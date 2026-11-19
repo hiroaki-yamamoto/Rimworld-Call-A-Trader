@@ -9,6 +9,7 @@ namespace Arakos.CallATrader
     public class ChoiceLetter_SelectTrader : ChoiceLetter
     {
         static readonly string TRADER_LETTER = ".traderletter.";
+        private const int ArrivalRetryDurationTicks = GenDate.TicksPerDay * 2;
 
         private Map map;
 
@@ -113,14 +114,7 @@ namespace Arakos.CallATrader
                     {
                         Find.LetterStack.RemoveLetter(this);
 
-                        Find.Storyteller.incidentQueue.Add(new QueuedIncident(
-                            new FiringIncident(IncidentDefOf.OrbitalTraderArrival, null,
-                                new IncidentParms()
-                                {
-                                    target = map,
-                                    traderKind = traderKindDef
-                                }),
-                            Find.TickManager.TicksGame + delay));
+                        Find.Storyteller.incidentQueue.Add(CreateArrivalIncident(map, traderKindDef, Find.TickManager.TicksGame, delay));
 
                         if (fee > 0)
                         {
@@ -145,6 +139,26 @@ namespace Arakos.CallATrader
                 yield return base.Option_Postpone;
                 yield break;
             }
+        }
+
+        /// <summary>
+        /// Builds a forced, retry-enabled queued incident for the requested orbital trader arrival.
+        /// </summary>
+        public static QueuedIncident CreateArrivalIncident(Map targetMap, TraderKindDef traderKindDef, int currentTicksGame, int delayTicks)
+        {
+            IncidentParms parms = new IncidentParms()
+            {
+                target = targetMap,
+                traderKind = traderKindDef,
+                // Bypass random-incident restrictions (refire cooldowns, target tags on gravships, active weather/conditions)
+                // because the player explicitly requested and paid for this trader arrival.
+                forced = true
+            };
+
+            return new QueuedIncident(
+                new FiringIncident(IncidentDefOf.OrbitalTraderArrival, null, parms),
+                currentTicksGame + delayTicks,
+                ArrivalRetryDurationTicks);
         }
 
         private DiaOption CreateDiaOption(TaggedString label)

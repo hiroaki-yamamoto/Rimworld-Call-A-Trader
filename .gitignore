@@ -1,6 +1,8 @@
 obj/
 Source/obj/
 Source/bin/
+Tests/obj/
+Tests/bin/
 Source/packages/
 /Assemblies/
 Source/.vs/

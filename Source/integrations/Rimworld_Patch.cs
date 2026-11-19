@@ -15,7 +15,9 @@ namespace Arakos.CallATrader
         [HarmonyPostfix]
         public static void GetCommTargetsPatch(Pawn myPawn, ref IEnumerable<ICommunicable> __result)
         {
-            __result = __result.AddItem(callTraderCommunicable);
+            __result = __result == null
+                ? new[] { callTraderCommunicable }
+                : __result.AddItem(callTraderCommunicable);
         }
     }
 

@@ -13,7 +13,9 @@ namespace Arakos.CallATrader
         public FloatMenuOption CommFloatMenuOption(Building_CommsConsole console, Pawn negotiator)
         {
             // get ticks the call trader action is disabled for
-            int disabledForTicks = CallATrader.state.traderRequestActionDisabledUntil - Find.TickManager.TicksAbs;
+            int disabledForTicks = CallATrader.state != null
+                ? CallATrader.state.traderRequestActionDisabledUntil - Find.TickManager.TicksAbs
+                : 0;
 
             FloatMenuOption callTraderOption = new FloatMenuOption(
                 (Constants.MOD_PREFIX + ".console.label").Translate(),

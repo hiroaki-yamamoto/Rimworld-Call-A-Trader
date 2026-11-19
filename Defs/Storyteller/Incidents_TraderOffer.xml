@@ -11,6 +11,7 @@
     <category>Misc</category>
     <baseChance>1.5</baseChance>
     <requireColonistsPresent>True</requireColonistsPresent>
+    <canOccurOnAllPlanetLayers>true</canOccurOnAllPlanetLayers>
   </IncidentDef>
 
 </Defs>

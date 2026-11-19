@@ -64,7 +64,7 @@ namespace Arakos.CallATrader
         public static String GetDisplayableError(Map map, IList<TraderKindDef> orbitalTraderDefs)
         {
             // colony situation causing no orbital traders to be available
-            if (!orbitalTraderDefs.Any(def => def.orbital))
+            if (map == null || map.passingShipManager == null || orbitalTraderDefs == null || !orbitalTraderDefs.Any(def => def.orbital))
             {
                 return (Constants.MOD_PREFIX + INCIDENT + "refusal.noorbitaltradersavailable").Translate();
             }

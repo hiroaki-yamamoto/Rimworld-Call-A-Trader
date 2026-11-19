@@ -1,8 +1,5 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+﻿using RimWorld;
+using System.Threading;
 using Verse;
 
 namespace Arakos.CallATrader
@@ -10,36 +7,48 @@ namespace Arakos.CallATrader
     public class CallATraderState : GameComponent
     {
         private static CallATraderState instance;
+        private readonly Lock syncLock = new Lock();
 
         private int _traderRequestActionDisabledUntil = 0;
         public int traderRequestActionDisabledUntil
         {
-            get {
-                int cooldownMax = Find.TickManager.TicksAbs + (CallATrader.settings.cooldownRange.max * 60000);
-                if (_traderRequestActionDisabledUntil >= cooldownMax)
+            get
+            {
+                lock (syncLock)
                 {
-                    _traderRequestActionDisabledUntil = cooldownMax;
+                    int cooldownMax = Find.TickManager.TicksAbs + (CallATrader.settings.cooldownRange.max * GenDate.TicksPerDay);
+                    if (_traderRequestActionDisabledUntil >= cooldownMax)
+                    {
+                        _traderRequestActionDisabledUntil = cooldownMax;
+                    }
+                    return _traderRequestActionDisabledUntil;
                 }
-                return _traderRequestActionDisabledUntil;
             }
             set
             {
-                _traderRequestActionDisabledUntil = value;
+                lock (syncLock)
+                {
+                    _traderRequestActionDisabledUntil = value;
+                }
             }
         }
 
         public CallATraderState(Game game)
         {
-            instance = this;
+            Volatile.Write(ref instance, this);
         }
+
         public static CallATraderState getInstance()
         {
-            return instance;
+            return Current.Game?.GetComponent<CallATraderState>() ?? Volatile.Read(ref instance);
         }
 
         public override void ExposeData()
         {
-            Scribe_Values.Look(ref _traderRequestActionDisabledUntil, "traderRequestActionDisabledUntil");
+            lock (syncLock)
+            {
+                Scribe_Values.Look(ref _traderRequestActionDisabledUntil, "traderRequestActionDisabledUntil");
+            }
         }
 
     }

@@ -1,6 +1,7 @@
 ﻿using HarmonyLib;
 using RimWorld;
 using System.Reflection;
+using System.Threading;
 using UnityEngine;
 using Verse;
 
@@ -11,10 +12,26 @@ namespace Arakos.CallATrader
     {
 
         private static CallATrader instance;
+        private static readonly Lock settingsLock = new Lock();
+        private static CallATraderSettings fallbackSettings;
 
         public static CallATraderSettings settings
         {
-            get { return instance.GetSettings<CallATraderSettings>(); }
+            get
+            {
+                CallATrader modInstance = Volatile.Read(ref instance);
+                if (modInstance != null)
+                {
+                    lock (settingsLock)
+                    {
+                        return modInstance.GetSettings<CallATraderSettings>();
+                    }
+                }
+                lock (settingsLock)
+                {
+                    return fallbackSettings ?? (fallbackSettings = new CallATraderSettings());
+                }
+            }
             private set { }
         }
         public static CallATraderState state
@@ -25,7 +42,7 @@ namespace Arakos.CallATrader
 
         public CallATrader(ModContentPack pack) : base(pack)
         {
-            instance = this;
+            Volatile.Write(ref instance, this);
             Harmony harmony = new HarmonyLib.Harmony("arakos.callatrader.acat.callatrader");
             harmony.PatchAll(Assembly.GetExecutingAssembly());
             TraderShips_Patch.TryPatch(harmony);
