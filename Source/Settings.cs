@@ -1,187 +1,306 @@
-﻿using RimWorld;
-using System;
-using System.Globalization;
-using System.IO;
-using System.Text.RegularExpressions;
+﻿using System.Threading;
 using UnityEngine;
 using Verse;
-using Verse.AI;
 
 namespace Arakos.CallATrader
 {
+    /// <summary>
+    /// Immutable point-in-time snapshot of <see cref="CallATraderSettings"/> for consistent,
+    /// thread-safe reads across concurrent callers without torn multi-field reads.
+    /// </summary>
+    public readonly struct CallATraderSettingsSnapshot
+    {
+        /// <summary>
+        /// Gets the configured absolute silver cost range.
+        /// </summary>
+        public IntRange AbsoluteCostRange { get; }
 
+        /// <summary>
+        /// Gets the configured relative colony-wealth percentage cost range.
+        /// </summary>
+        public FloatRange RelativeCostRange { get; }
+
+        /// <summary>
+        /// Gets the configured arrival delay range in days.
+        /// </summary>
+        public IntRange DelayRange { get; }
+
+        /// <summary>
+        /// Gets the configured request cooldown range in days.
+        /// </summary>
+        public IntRange CooldownRange { get; }
+
+        /// <summary>
+        /// Gets the configured offer expiration timeout range in hours.
+        /// </summary>
+        public IntRange TimeoutRange { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether offer letters expire after a timeout.
+        /// </summary>
+        public bool TimeoutActive { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether players may freely select the orbital trader type.
+        /// </summary>
+        public bool CanSelectTraderType { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether the visiting offer incident may fire randomly.
+        /// </summary>
+        public bool RandomEventAllowed { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether trader fees scale with colony wealth.
+        /// </summary>
+        public bool ConsiderColonyWealth { get; }
+
+        /// <summary>
+        /// Initializes a new <see cref="CallATraderSettingsSnapshot"/> instance.
+        /// </summary>
+        public CallATraderSettingsSnapshot(
+            IntRange absoluteCostRange,
+            FloatRange relativeCostRange,
+            IntRange delayRange,
+            IntRange cooldownRange,
+            IntRange timeoutRange,
+            bool timeoutActive,
+            bool canSelectTraderType,
+            bool randomEventAllowed,
+            bool considerColonyWealth)
+        {
+            AbsoluteCostRange = absoluteCostRange;
+            RelativeCostRange = relativeCostRange;
+            DelayRange = delayRange;
+            CooldownRange = cooldownRange;
+            TimeoutRange = timeoutRange;
+            TimeoutActive = timeoutActive;
+            CanSelectTraderType = canSelectTraderType;
+            RandomEventAllowed = randomEventAllowed;
+            ConsiderColonyWealth = considerColonyWealth;
+        }
+    }
+
+    /// <summary>
+    /// Persistent user configuration for the Call A Trader mod.
+    /// </summary>
+    /// <remarks>
+    /// All serialized reads, UI mutations, and snapshot reads are synchronized via an internal lock.
+    /// Prefer <see cref="GetSnapshot"/> in gameplay and background logic to obtain an atomic view of all fields.
+    /// </remarks>
     public class CallATraderSettings : ModSettings
     {
-        // between 0 and 15 days (one quadrum) delay for tradeship events is configurabe
-        private static readonly IntRange boundsDelayRange = new IntRange(0, 15);
-        // between 0 and 60 day (one year) delay for tradeship events is configurabe
-        private static readonly IntRange boundsCooldownRange = new IntRange(0, 60);
-        // between 1 and 72h timout for an offer
-        private static readonly IntRange boundsTimeoutRange = new IntRange(1, 72);
+        // Delay for tradeship arrival is configurable between 0 and 15 days (one quadrum).
+        private static readonly IntRange BoundsDelayRange = new IntRange(0, 15);
+        // Cooldown between call requests is configurable between 0 and 60 days (one year).
+        private static readonly IntRange BoundsCooldownRange = new IntRange(0, 60);
+        // Offer expiration timeout is configurable between 1 and 72 hours.
+        private static readonly IntRange BoundsTimeoutRange = new IntRange(1, 72);
 
+        private readonly Lock syncLock = new Lock();
 
+        /// <summary>
+        /// Absolute silver fee range used when <see cref="considerColonyWealth"/> is <c>false</c>.
+        /// </summary>
         public IntRange absolutCostRange = new IntRange(400, 800);
-        public FloatRange relativeCostRange = new FloatRange(0.5f,2f);
+
+        /// <summary>
+        /// Relative percentage-of-wealth fee range used when <see cref="considerColonyWealth"/> is <c>true</c>.
+        /// </summary>
+        public FloatRange relativeCostRange = new FloatRange(0.5f, 2f);
+
+        /// <summary>
+        /// Arrival delay range in days.
+        /// </summary>
         public IntRange delayRange = new IntRange(2, 5);
+
+        /// <summary>
+        /// Request cooldown range in days.
+        /// </summary>
         public IntRange cooldownRange = new IntRange(10, 30);
+
+        /// <summary>
+        /// Offer letter timeout range in hours.
+        /// </summary>
         public IntRange timoutRange = new IntRange(12, 42);
+
+        /// <summary>
+        /// Whether offer letters expire after a timeout period.
+        /// </summary>
         public bool timeoutActive = true;
+
+        /// <summary>
+        /// Whether players can choose among all orbital trader kinds or receive one random kind.
+        /// </summary>
         public bool canSelectTraderType = true;
+
+        /// <summary>
+        /// Whether the visiting offer incident may fire as a random storyteller event.
+        /// </summary>
         public bool randomEventAllowed = true;
+
+        /// <summary>
+        /// Whether trader request fees scale dynamically with colony wealth.
+        /// </summary>
         public bool considerColonyWealth = false;
 
-        private string minBuff = "";
-        private string maxBuff = "";
-        private bool wealthToggled = false;
+        private string minBuff = string.Empty;
+        private string maxBuff = string.Empty;
+        private bool buffersInitialized;
 
+        /// <summary>
+        /// Returns an atomic, immutable snapshot of all current mod settings.
+        /// </summary>
+        /// <returns>A <see cref="CallATraderSettingsSnapshot"/> captured under lock.</returns>
+        public CallATraderSettingsSnapshot GetSnapshot()
+        {
+            lock (syncLock)
+            {
+                return new CallATraderSettingsSnapshot(
+                    absolutCostRange,
+                    relativeCostRange,
+                    delayRange,
+                    cooldownRange,
+                    timoutRange,
+                    timeoutActive,
+                    canSelectTraderType,
+                    randomEventAllowed,
+                    considerColonyWealth);
+            }
+        }
+
+        /// <summary>
+        /// Serializes and deserializes mod settings via RimWorld's Scribe system.
+        /// </summary>
         public override void ExposeData()
         {
-            base.ExposeData();
-            Scribe_Values.Look(ref absolutCostRange, Constants.COSTS_RANGE_ABS, absolutCostRange, true);
-            Scribe_Values.Look(ref relativeCostRange, Constants.COSTS_RANGE_REL, relativeCostRange, true);
-            Scribe_Values.Look(ref delayRange, Constants.DELAY_RANGE, delayRange, true);
-            Scribe_Values.Look(ref cooldownRange, Constants.COOLDOWN_RANGE, cooldownRange, true);
-            Scribe_Values.Look(ref timoutRange, Constants.TIMEOUT_RANGE, timoutRange, true);
-            Scribe_Values.Look(ref timeoutActive, Constants.TIMEOUT_ACTIVE, timeoutActive, true);
-            Scribe_Values.Look(ref canSelectTraderType, Constants.CAN_SELECT_KIND, canSelectTraderType, true);
-            Scribe_Values.Look(ref randomEventAllowed, Constants.RANDOM_EVENT_ALLOWED, randomEventAllowed, true);
-            Scribe_Values.Look(ref considerColonyWealth, Constants.CONSIDER_COLONY_WEALTH, considerColonyWealth, true);
-            minBuff = considerColonyWealth ? relativeCostRange.min.ToString() : absolutCostRange.min.ToString();
-            maxBuff = considerColonyWealth ? relativeCostRange.max.ToString() : absolutCostRange.max.ToString();
-            wealthToggled = true;
+            lock (syncLock)
+            {
+                base.ExposeData();
+                Scribe_Values.Look(ref absolutCostRange, Constants.COSTS_RANGE_ABS, absolutCostRange, true);
+                Scribe_Values.Look(ref relativeCostRange, Constants.COSTS_RANGE_REL, relativeCostRange, true);
+                Scribe_Values.Look(ref delayRange, Constants.DELAY_RANGE, delayRange, true);
+                Scribe_Values.Look(ref cooldownRange, Constants.COOLDOWN_RANGE, cooldownRange, true);
+                Scribe_Values.Look(ref timoutRange, Constants.TIMEOUT_RANGE, timoutRange, true);
+                Scribe_Values.Look(ref timeoutActive, Constants.TIMEOUT_ACTIVE, timeoutActive, true);
+                Scribe_Values.Look(ref canSelectTraderType, Constants.CAN_SELECT_KIND, canSelectTraderType, true);
+                Scribe_Values.Look(ref randomEventAllowed, Constants.RANDOM_EVENT_ALLOWED, randomEventAllowed, true);
+                Scribe_Values.Look(ref considerColonyWealth, Constants.CONSIDER_COLONY_WEALTH, considerColonyWealth, true);
+                SyncCostBuffers();
+            }
         }
 
+        /// <summary>
+        /// Renders the mod settings UI controls within <paramref name="rect"/>.
+        /// </summary>
+        /// <param name="rect">Target UI rectangle provided by RimWorld's mod settings dialog.</param>
         public void DoSettingsWindowContents(Rect rect)
         {
-            Listing_Standard list = new Listing_Standard();
-            list.Begin(rect);
-
-            list.CheckboxLabeled(Constants.RANDOM_EVENT_ALLOWED.Translate(), ref randomEventAllowed, (Constants.RANDOM_EVENT_ALLOWED + Constants.DESCRIPTION).Translate());
-            list.CheckboxLabeled(Constants.CAN_SELECT_KIND.Translate(), ref canSelectTraderType, (Constants.CAN_SELECT_KIND + Constants.DESCRIPTION).Translate());
-            list.CheckboxLabeled(Constants.TIMEOUT_ACTIVE.Translate(), ref timeoutActive, (Constants.TIMEOUT_ACTIVE + Constants.DESCRIPTION).Translate());
-
-            wealthToggled = considerColonyWealth;
-            list.CheckboxLabeled(Constants.CONSIDER_COLONY_WEALTH.Translate(), ref considerColonyWealth, (Constants.CONSIDER_COLONY_WEALTH + Constants.DESCRIPTION).Translate());
-            wealthToggled = wealthToggled != considerColonyWealth;
-
-            list.GapLine();
-            doCostSettingsSection(list.GetRect(Text.LineHeight));
-            list.GapLine();
-
-            list.Label(Constants.DELAY_RANGE.Translate(), tooltip: (Constants.DELAY_RANGE + Constants.DESCRIPTION).Translate());
-            list.IntRange(ref delayRange, boundsDelayRange.min, boundsDelayRange.max);
-
-            list.Label(Constants.COOLDOWN_RANGE.Translate(), tooltip: (Constants.COOLDOWN_RANGE + Constants.DESCRIPTION).Translate());
-            list.IntRange(ref cooldownRange, boundsCooldownRange.min, boundsCooldownRange.max);
-
-            if (timeoutActive)
+            lock (syncLock)
             {
-                list.Label(Constants.TIMEOUT_RANGE.Translate(), tooltip: (Constants.TIMEOUT_RANGE + Constants.DESCRIPTION).Translate());
-                list.IntRange(ref timoutRange, boundsTimeoutRange.min, boundsTimeoutRange.max);
-            }
+                Listing_Standard list = new Listing_Standard();
+                list.Begin(rect);
 
-            list.End();
+                list.CheckboxLabeled(
+                    Constants.RANDOM_EVENT_ALLOWED.Translate(),
+                    ref randomEventAllowed,
+                    Constants.RANDOM_EVENT_ALLOWED_DESCRIPTION.Translate());
+                list.CheckboxLabeled(
+                    Constants.CAN_SELECT_KIND.Translate(),
+                    ref canSelectTraderType,
+                    Constants.CAN_SELECT_KIND_DESCRIPTION.Translate());
+                list.CheckboxLabeled(
+                    Constants.TIMEOUT_ACTIVE.Translate(),
+                    ref timeoutActive,
+                    Constants.TIMEOUT_ACTIVE_DESCRIPTION.Translate());
+
+                bool previousConsiderColonyWealth = considerColonyWealth;
+                list.CheckboxLabeled(
+                    Constants.CONSIDER_COLONY_WEALTH.Translate(),
+                    ref considerColonyWealth,
+                    Constants.CONSIDER_COLONY_WEALTH_DESCRIPTION.Translate());
+                bool wealthModeChanged = previousConsiderColonyWealth != considerColonyWealth;
+
+                list.GapLine();
+                DrawCostSettingsSection(list.GetRect(Text.LineHeight), wealthModeChanged);
+                list.GapLine();
+
+                list.Label(Constants.DELAY_RANGE.Translate(), tooltip: Constants.DELAY_RANGE_DESCRIPTION.Translate());
+                list.IntRange(ref delayRange, BoundsDelayRange.min, BoundsDelayRange.max);
+
+                list.Label(Constants.COOLDOWN_RANGE.Translate(), tooltip: Constants.COOLDOWN_RANGE_DESCRIPTION.Translate());
+                list.IntRange(ref cooldownRange, BoundsCooldownRange.min, BoundsCooldownRange.max);
+
+                if (timeoutActive)
+                {
+                    list.Label(Constants.TIMEOUT_RANGE.Translate(), tooltip: Constants.TIMEOUT_RANGE_DESCRIPTION.Translate());
+                    list.IntRange(ref timoutRange, BoundsTimeoutRange.min, BoundsTimeoutRange.max);
+                }
+
+                list.End();
+            }
         }
 
-        private void doCostSettingsSection(Rect r)
+        private void DrawCostSettingsSection(Rect rowRect, bool wealthModeChanged)
         {
-            string label = Constants.COSTS_RANGE_ABS.Translate();
-            string tooltip = (Constants.COSTS_RANGE_ABS + Constants.DESCRIPTION).Translate();
-            if (wealthToggled)
+            if (!buffersInitialized || wealthModeChanged)
             {
-                minBuff = absolutCostRange.min.ToString();
-                maxBuff = absolutCostRange.max.ToString();
+                SyncCostBuffers();
             }
 
-            if (considerColonyWealth)
-            {
-                label = Constants.COSTS_RANGE_REL.Translate();
-                tooltip = (Constants.COSTS_RANGE_REL + Constants.DESCRIPTION).Translate();
-                if (wealthToggled)
-                {
-                    minBuff = relativeCostRange.min.ToString();
-                    maxBuff = relativeCostRange.max.ToString();
-                }
-            }
+            string label = considerColonyWealth
+                ? Constants.COSTS_RANGE_REL.Translate()
+                : Constants.COSTS_RANGE_ABS.Translate();
+            string tooltip = considerColonyWealth
+                ? Constants.COSTS_RANGE_REL_DESCRIPTION.Translate()
+                : Constants.COSTS_RANGE_ABS_DESCRIPTION.Translate();
 
-            float width = r.width / 3f;
+            float columnWidth = rowRect.width / 3f;
 
-            Rect labelRect = new Rect(r.x, r.y, width, r.height);
+            Rect labelRect = new Rect(rowRect.x, rowRect.y, columnWidth, rowRect.height);
             Widgets.Label(labelRect, label);
             TooltipHandler.TipRegion(labelRect, tooltip);
 
-            Rect minRect = new Rect(r.x + width, r.y, width, r.height);
-            string oldBuf = minBuff;
+            Rect minRect = new Rect(rowRect.x + columnWidth, rowRect.y, columnWidth, rowRect.height);
+            string previousMinBuffer = minBuff;
             minBuff = Widgets.TextField(minRect, minBuff);
-            bool minInputChanged = oldBuf != minBuff;
+            bool minInputChanged = !string.Equals(previousMinBuffer, minBuff, System.StringComparison.Ordinal);
 
-            Rect maxRect = new Rect(r.x + 2 * width, r.y, width, r.height);
+            Rect maxRect = new Rect(rowRect.x + (2f * columnWidth), rowRect.y, columnWidth, rowRect.height);
             maxBuff = Widgets.TextField(maxRect, maxBuff);
-
 
             if (considerColonyWealth)
             {
-                if (!float.TryParse(minBuff, out float min))
-                {
-                    min = relativeCostRange.min;
-                }
-                if (!float.TryParse(maxBuff, out float max))
-                {
-                     max = relativeCostRange.max;
-                }
-                if (min < 0)
-                {
-                    min = 0;
-                    minBuff = "0";
-                }
-                if (min > max)
-                {
-                    if (minInputChanged)
-                    {
-                        max = min;
-                        maxBuff = minBuff;
-                    }
-                    else
-                    {
-                        min = max;
-                        minBuff = maxBuff;
-                    }
-                }
-                relativeCostRange.min = min;
-                relativeCostRange.max = max;
+                relativeCostRange = CostRangeParser.ParseRelativeRange(
+                    ref minBuff,
+                    ref maxBuff,
+                    relativeCostRange,
+                    minInputChanged);
             }
             else
             {
-                if (!int.TryParse(minBuff, out int min))
-                {
-                    min = absolutCostRange.min;
-                }
-                if (!int.TryParse(maxBuff, out int max))
-                {
-                    max = absolutCostRange.max;
-                }
-                if (min < 0)
-                {
-                    min = 0;
-                    minBuff = "0";
-                }
-                if (min > max)
-                {
-                    if (minInputChanged)
-                    {
-                        max = min;
-                        maxBuff = minBuff;
-                    }
-                    else
-                    {
-                        min = max;
-                        minBuff = maxBuff;
-                    }
-                }
-                absolutCostRange.min = min;
-                absolutCostRange.max = max;
+                absolutCostRange = CostRangeParser.ParseAbsoluteRange(
+                    ref minBuff,
+                    ref maxBuff,
+                    absolutCostRange,
+                    minInputChanged);
+            }
+        }
+
+        private void SyncCostBuffers()
+        {
+            if (considerColonyWealth)
+            {
+                minBuff = CostRangeParser.FormatFloat(relativeCostRange.min);
+                maxBuff = CostRangeParser.FormatFloat(relativeCostRange.max);
+            }
+            else
+            {
+                minBuff = CostRangeParser.FormatInt(absolutCostRange.min);
+                maxBuff = CostRangeParser.FormatInt(absolutCostRange.max);
             }
 
+            buffersInitialized = true;
         }
     }
 }
