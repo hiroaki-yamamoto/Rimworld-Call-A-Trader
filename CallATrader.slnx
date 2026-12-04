@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path=".\Source\CalllATrader.csproj" Id="3401f042-796b-4eb8-bcef-313b8ffcfbb9" />
+  <Project Path=".\Tests\CallATrader.Tests.csproj" />
+</Solution>
